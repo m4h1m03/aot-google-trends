@@ -1,0 +1,231 @@
+---
+title: "Attack on Titan: Do New Seasons Drive Google Searches?"
+output: html_notebook
+---
+
+# Introduction
+
+*Attack on Titan* is one of the most popular anime of the last decade. It aired in several seasons and parts between April 2013 and November 2023, often with gaps of a year or more between releases. This project looks at how worldwide Google search interest in the show changed over that period.
+
+**Essential questions:**
+
+1. Do new season releases cause spikes in Google searches for *Attack on Titan*, and how much of the month-to-month change in search interest can release timing explain?
+2. Using only the years before the Final Season, can release dates predict search interest during the Final Season?
+
+Two datasets are used:
+
+1. **Google Trends** (via the `gtrendsR` package): monthly worldwide search interest for "Attack on Titan" from April 2013 to November 2023.
+2. **Release dates** (scraped from Wikipedia with `rvest`): the first and last air date of each season and part, from the series overview table on the *Attack on Titan (TV series)* page.
+
+# Analysis
+
+## Loading the Google Trends data
+
+The packages are loaded first. The Google Trends query is commented out after the first run, and the result is saved to an `.rds` file. This avoids hitting Google's rate limit and means the notebook gives the same data every time it runs.
+
+```{r}
+library(gtrendsR)
+library(tidyverse)
+library(rvest)
+library(lubridate)
+
+#trends <- gtrends(keyword = c("Attack on Titan"), time = "2013-04-07 2023-11-05")
+#saveRDS(trends, file = "aot_trends.rds")
+```
+
+`gtrends()` returns a list of several data frames. This report uses `interest_over_time`.
+
+```{r}
+trends <- readRDS("aot_trends.rds")
+names(trends)
+```
+
+```{r}
+head(trends$interest_over_time)
+```
+
+Because the date range is longer than five years, Google returns one value per month. The `hits` column is not a count of searches. It is an index from 0 to 100, where 100 is the month with the most search interest in the whole period.
+
+## Scraping and cleaning the release dates
+
+The release dates come from the series overview table on Wikipedia. Cleaning the table took four steps:
+
+- The duplicated column names were renamed.
+- The repeated header row was removed.
+- Footnote markers such as "4[g]" were removed from the season column.
+- The ISO date in brackets was extracted from each date string and converted to a `Date`.
+
+Like the trends data, the scraping code is commented out and the cleaned table is saved to an `.rds` file, in case the Wikipedia page changes.
+
+```{r}
+# aot_page <- read_html("https://en.wikipedia.org/wiki/Attack_on_Titan_(TV_series)")
+# aot_tables <- aot_page %>% html_table()
+# 
+# #lapply(aot_tables, names)
+# aot_releases <- aot_tables[[2]]  %>%
+#   set_names(c("season", "total_episodes", "part_episodes", "first_aired", "last_aired")) %>%
+#   filter(season != "Season") %>%
+#   mutate(season = str_remove(season, "\\[.*\\]"),
+#          first_aired = as.Date(str_extract(first_aired, "\\d{4}-\\d{2}-\\d{2}")),
+#          last_aired = as.Date(str_extract(last_aired, "\\d{4}-\\d{2}-\\d{2}")))
+# aot_releases
+```
+
+```{r}
+# saveRDS(aot_releases, "aot_release_dates.rds")
+release_dates <- readRDS("aot_release_dates.rds")
+head(release_dates)
+```
+
+The cleaned table has 8 rows, one for each season or part, including two one-off specials in 2023.
+
+## Search interest over time
+
+The trends data is reduced to the `date` and `hits` columns and plotted, with a dashed red line at the start of each release.
+
+```{r}
+aot_monthly_interest <- trends$interest_over_time %>%
+  select(date, hits)
+
+aot_monthly_interest_over_time <- aot_monthly_interest %>%
+  ggplot(aes(x = date, y = hits)) +
+  geom_line() +
+  geom_vline(data = release_dates, aes(xintercept = first_aired), linetype = "dashed", color = "red") +
+  labs(
+    title = "How Hits for Attack on Titan Has Changed Throughout the Years", 
+    subtitle = "Data obtained from gtrendsR package", 
+    x = "Date", 
+    y = "Search Interest"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, size = 8)
+  )
+aot_monthly_interest_over_time
+
+```
+
+The largest spikes line up closely with the dashed lines. Interest rises when a season or part starts and falls back between releases. Interest also stays well above zero between seasons, so the show kept an audience during the long breaks.
+
+## Flagging airing months
+
+To test this, each month is flagged as an airing month (`TRUE`) if it falls between the first month and the last air date of any season or part.
+
+```{r}
+aot_monthly_interest <- aot_monthly_interest %>%
+  mutate(
+    month = as.Date(date),
+    airing = sapply(month, function(m) {
+      any(m >= floor_date(release_dates$first_aired, "month") & m <= release_dates$last_aired)
+    }) # for each month m
+  )
+
+count(aot_monthly_interest, airing)
+head(aot_monthly_interest)
+```
+
+This gives 27 airing months and 101 non-airing months.
+
+```{r}
+aot_monthly_interest %>%
+  group_by(airing) %>%
+  summarise(mean_hits = mean(hits))
+```
+
+Airing months have an average search interest of about 50, compared with about 24 for non-airing months. That is roughly twice as high.
+
+## Statistical model: does airing explain search interest?
+
+A linear regression with `airing` as the only predictor tests whether this difference is statistically significant.
+
+```{r}
+airing_model <- lm(hits ~ airing, data = aot_monthly_interest)
+summary(airing_model)
+summary(airing_model)$r.squared
+```
+
+- **Estimate for `airingTRUE`: 25.9.** Airing months get about 26 more points of search interest on average. This matches the difference in the summary table above.
+- **p-value: about 3.6 × 10⁻¹².** This is far below 0.05, so the difference is very unlikely to be due to chance.
+- **R-squared: 0.32.** Whether a season is airing explains about a third of the month-to-month variation in search interest.
+
+**Assumptions and limitations:** Months next to each other in a time series are not independent, so the p-value is probably somewhat optimistic. The model also ignores other events that can drive searches. The largest residual (about +50) is a spike in a month with no episodes airing, so something other than the anime caused it.
+
+## Prediction
+
+The second question is about prediction. The model above was fitted on all the data, so it shows how well airing *explains* past search interest. It doesn't show whether airing can *predict* new data.
+
+A random train/test split doesn't suit a time series, because neighbouring months are similar and would leak information between the two sets. So the data is split by time instead. The model is trained on April 2013 to November 2020 (Seasons 1 to 3) and tested on December 2020 to November 2023 (all four parts of the Final Season).
+
+```{r}
+cutoff_date <- as.Date("2020-12-01")
+
+train <- aot_monthly_interest %>%
+  filter (month < cutoff_date)
+
+test <- aot_monthly_interest %>%
+  filter(month >= cutoff_date)
+
+count(train, airing)
+count(test, airing)
+```
+
+The training set has 92 months (17 airing) and the test set has 36 months (10 airing), so both sets include airing and non-airing months.
+
+```{r}
+prediction_model <- lm(hits ~ airing, data = train)
+summary(prediction_model)
+```
+
+Trained on the earlier seasons only, airing months are about **10.6 points** higher than non-airing months (p ≈ 0.001, R-squared 0.11). That is much smaller than the 25.9-point gap across the full data, which already suggests the Final Season behaved differently from the earlier ones.
+
+```{r}
+test <- test %>%
+  mutate(predicted = predict(prediction_model, newdata = test))
+head(test)
+```
+
+The model predicts the same value for every month in each group: about 35 for airing months and about 25 for other months. The first rows show the problem straight away. The Final Season premiere months had actual search interest of 93 to 100, but the model predicted 35.
+
+
+```{r}
+prediction_model_rmse <- sqrt(mean((test$hits - test$predicted)^2))
+baseline_rmse <- sqrt(mean((test$hits - mean(train$hits))^2))
+
+prediction_model_rmse
+baseline_rmse
+```
+
+The model is scored with the root mean squared error (RMSE), which is the typical size of a prediction error, in search-interest points. To be useful, it should beat a simple baseline that predicts the training average every month.
+
+- **Model RMSE: 26.2**
+- **Baseline RMSE: 30.1**
+
+The model is about 13% more accurate than the baseline, so knowing the release dates does help. But both errors are large on a 0 to 100 scale.
+
+
+```{r}
+ggplot(test, aes(x = month)) +
+  geom_line(aes(y = hits, color = "Actual")) +
+  geom_line(aes(y = predicted, color = "Predicted")) +
+  labs(title = "Actual VS Predicted Search Interest",
+       x = "Month", y = "Search Interest", colour = "") +
+  theme(plot.title = element_text(hjust = 0.5)) +
+  scale_color_manual(values = c("Actual" = "red", "Predicted" = "blue"))
+```
+
+The plot shows why. The predicted line rises and falls at the right times, because release dates tell the model *when* interest will go up. But the actual line sits far above it for most of the Final Season, including months between parts. The Final Season was much more popular than anything in the training years, so a model that only knows whether a season is airing can't predict *how big* the spikes will be.
+
+
+# Conclusion and Further Work
+
+New releases clearly drive search interest in *Attack on Titan*. Months when a season or part is airing average about twice the search interest of other months. This difference is highly significant, and airing status alone explains about a third of the variation in monthly interest.
+
+For prediction, a model trained only on Seasons 1 to 3 beat a simple average when it was tested on the Final Season (RMSE 26.2 vs 30.1). It still badly underestimated the Final Season's popularity. Release dates are a good guide to *when* search interest will spike, but not to *how big* the spike will be.
+
+Further work could include:
+
+- **Other events.** Adding manga chapter releases (the manga ended in April 2021), trailers and announcements, to explain spikes that happen outside airing months.
+- **Better prediction.** Adding predictors that capture growing popularity, such as a time trend, the season number, or the peak interest of the previous season, so the model can predict the size of spikes as well as their timing.
+- **Regional differences.** Using `interest_by_country` to compare how different countries respond to new releases.
+
+
